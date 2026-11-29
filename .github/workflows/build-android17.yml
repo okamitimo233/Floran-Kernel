@@ -80,7 +80,6 @@ on:
 
 permissions:
   actions: read
-  checks: read
   contents: write
 
 jobs:

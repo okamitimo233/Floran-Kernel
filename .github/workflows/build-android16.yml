@@ -79,7 +79,6 @@ on:
 
 permissions:
   actions: read
-  checks: read
   contents: write
 
 jobs:
@@ -93,7 +92,7 @@ jobs:
       susfs_dev: ${{ inputs.susfs_dev }}
       netfilter: ${{ inputs.netfilter }}
       ccm: ${{ inputs.ccm }}
-      droidspaces: ${{ inputs.droidspaces }}
+      droidspaces: ${{ inputs.rom_source != 'YAAP' && inputs.droidspaces || 'none' }}
       docker: ${{ inputs.docker }}
       kernel_name: ${{ inputs.kernel_name }}
       create_release: ${{ inputs.create_release }}

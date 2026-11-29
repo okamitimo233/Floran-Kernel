@@ -57,8 +57,26 @@ on:
         type: string
         default: ""
 
+      artifact_name:
+        description: "Optional override for uploaded ZIP artifact name"
+        required: false
+        type: string
+        default: ""
+
+      zip_label:
+        description: "Optional override for ZIP filename prefix (defaults to <rom_source>-A<android_version>)"
+        required: false
+        type: string
+        default: ""
+
+      zip_suffix:
+        description: "Optional extra suffix before date in ZIP filename (e.g. Floran)"
+        required: false
+        type: string
+        default: ""
+
       create_release:
-        description: "创建 GitHub Release？"
+        description: "Create GitHub Release"
         required: true
         type: boolean
 
@@ -67,15 +85,84 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      checks: read
       contents: read
+    outputs:
+      effective_droidspaces: ${{ steps.normalize.outputs.effective_droidspaces }}
+      clang_version: ${{ steps.normalize.outputs.clang_version }}
+      clang_url: ${{ steps.normalize.outputs.clang_url }}
+      artifact_name: ${{ steps.normalize.outputs.artifact_name }}
+      ksu_typename: ${{ steps.normalize.outputs.ksu_typename }}
     steps:
       - uses: actions/checkout@v5
 
+      - name: Normalize build inputs
+        id: normalize
+        env:
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          ROM_SOURCE: ${{ inputs.rom_source }}
+          KSU_TYPE: ${{ inputs.ksu_type }}
+          DROIDSPACES: ${{ inputs.droidspaces }}
+          DOCKER: ${{ inputs.docker }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          # YAAP does not support Droidspaces patches on any Android version.
+          if [[ "$ROM_SOURCE" == "YAAP" ]]; then
+            EFFECTIVE_DROIDSPACES="none"
+          else
+            EFFECTIVE_DROIDSPACES="$DROIDSPACES"
+          fi
+
+          if [[ "$ANDROID_VERSION" == "17" ]]; then
+            CLANG_VERSION="clang-r596125"
+            CLANG_URL="https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz"
+          else
+            CLANG_VERSION="clang-r563880c"
+            CLANG_URL="https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r563880c/linux-x86-refs_heads_android16-qpr2-release-clang-r563880c.tar.gz"
+          fi
+
+          case "$KSU_TYPE" in
+            KernelSU-Official)       KSU_TYPENAME="KernelSU (Official)" ;;
+            KernelSU-Official-susfs) KSU_TYPENAME="KernelSU Official + SUSFS" ;;
+            KernelSU-Next-susfs)     KSU_TYPENAME="KernelSU-Next + SUSFS" ;;
+            KernelSU-Next)           KSU_TYPENAME="KernelSU-Next" ;;
+            BakaSU)                  KSU_TYPENAME="BakaSU" ;;
+            BakaSU-susfs)            KSU_TYPENAME="BakaSU + SUSFS" ;;
+            None)                    KSU_TYPENAME="Non-KSU" ;;
+            *)
+              echo "Unsupported KernelSU type: $KSU_TYPE" >&2
+              exit 1
+              ;;
+          esac
+
+          if [[ "$EFFECTIVE_DROIDSPACES" == "standard" ]]; then
+            KSU_TYPENAME="${KSU_TYPENAME} + Droidspaces"
+          elif [[ "$EFFECTIVE_DROIDSPACES" == "extended" ]]; then
+            KSU_TYPENAME="${KSU_TYPENAME} + Droidspaces Extended"
+          fi
+
+          if [[ "$DOCKER" == "true" ]]; then
+            KSU_TYPENAME="${KSU_TYPENAME} + Docker"
+          fi
+
+          if [[ -z "$ARTIFACT_NAME" ]]; then
+            ARTIFACT_NAME="Kernel_ZIP_A${ANDROID_VERSION}_${ROM_SOURCE}"
+          fi
+
+          {
+            echo "effective_droidspaces=${EFFECTIVE_DROIDSPACES}"
+            echo "clang_version=${CLANG_VERSION}"
+            echo "clang_url=${CLANG_URL}"
+            echo "artifact_name=${ARTIFACT_NAME}"
+            echo "ksu_typename=${KSU_TYPENAME}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Setup SWAP
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 16
+        run: |
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
 
       - name: Install build dependencies
         run: |
@@ -83,54 +170,51 @@ jobs:
           sudo apt install -y bc bison flex libssl-dev libelf-dev libdw-dev build-essential lz4 git python3 curl dwarves cpio gcc-aarch64-linux-gnu
 
       - name: Clone Kernel Source and Download Clang Toolchain
+        env:
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          ROM_SOURCE: ${{ inputs.rom_source }}
+          CLANG_VERSION: ${{ steps.normalize.outputs.clang_version }}
+          CLANG_URL: ${{ steps.normalize.outputs.clang_url }}
         run: |
-          if [[ "${{ inputs.rom_source }}" == "YAAP" && "${{ inputs.android_version }}" == "16" ]]; then
+          if [[ "$ROM_SOURCE" == "YAAP" && "$ANDROID_VERSION" == "16" ]]; then
             git clone --depth=1 -b sixteen https://github.com/AkiHaza/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b sixteen https://github.com/AkiHaza/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "YAAP" && "${{ inputs.android_version }}" == "17" ]]; then
+          elif [[ "$ROM_SOURCE" == "YAAP" && "$ANDROID_VERSION" == "17" ]]; then
             git clone --depth=1 -b seventeen https://github.com/AkiHaza/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b seventeen https://github.com/AkiHaza/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "DerpFest" && "${{ inputs.android_version }}" == "17" ]]; then
+          elif [[ "$ROM_SOURCE" == "DerpFest" && "$ANDROID_VERSION" == "17" ]]; then
             git clone --depth=1 -b lineage-23.2 https://github.com/ppanzenboeck/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b derp16.2-arb https://github.com/ppanzenboeck/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "LineageOS" && "${{ inputs.android_version }}" == "16" ]]; then
+          elif [[ "$ROM_SOURCE" == "LineageOS" && "$ANDROID_VERSION" == "16" ]]; then
             git clone --depth=1 -b lineage-23.2 https://github.com/LineageOS/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b lineage-23.2 https://github.com/LineageOS/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "LineageOS" && "${{ inputs.android_version }}" == "17" ]]; then
+          elif [[ "$ROM_SOURCE" == "LineageOS" && "$ANDROID_VERSION" == "17" ]]; then
             git clone --depth=1 -b lineage-24.0 https://github.com/LineageOS/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b lineage-24.0 https://github.com/LineageOS/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "Crdroid" && "${{ inputs.android_version }}" == "16" ]]; then
+          elif [[ "$ROM_SOURCE" == "Crdroid" && "$ANDROID_VERSION" == "16" ]]; then
             git clone --depth=1 -b 16.0 https://github.com/crdroidandroid/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b 16.0 https://github.com/crdroidandroid/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "Crdroid" && "${{ inputs.android_version }}" == "17" ]]; then
+          elif [[ "$ROM_SOURCE" == "Crdroid" && "$ANDROID_VERSION" == "17" ]]; then
             git clone --depth=1 -b 17.0 https://github.com/crdroidandroid/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b 17.0 https://github.com/crdroidandroid/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "PixelOS" && "${{ inputs.android_version }}" == "16" ]]; then
+          elif [[ "$ROM_SOURCE" == "PixelOS" && "$ANDROID_VERSION" == "16" ]]; then
             git clone --depth=1 -b sixteen-qpr2 https://github.com/PixelOS-Devices/android_kernel_oneplus_sm8650.git sm8650
             git clone --depth=1 -b sixteen-qpr2 https://github.com/PixelOS-Devices/android_kernel_oneplus_sm8650-modules.git sm8650-modules
 
-          elif [[ "${{ inputs.rom_source }}" == "AOSPA" && "${{ inputs.android_version }}" == "17" ]]; then
+          elif [[ "$ROM_SOURCE" == "AOSPA" && "$ANDROID_VERSION" == "17" ]]; then
             git clone --depth=1 -b standalone https://github.com/AkiHaza/AOSPA_kernel_oneplus.git sm8650
             git clone --depth=1 -b standalone https://github.com/AkiHaza/AOSPA_kernel_oneplus_modules.git sm8650/sm8650-modules
 
           else
-            echo "Unsupported ROM source for Android ${{ inputs.android_version }}: ${{ inputs.rom_source }}" >&2
+            echo "Unsupported ROM source for Android ${ANDROID_VERSION}: ${ROM_SOURCE}" >&2
             exit 1
-          fi
-
-          if [[ "${{ inputs.android_version }}" == "17" ]]; then
-            CLANG_VERSION="clang-r596125"
-            CLANG_URL="https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz"
-          else
-            CLANG_VERSION="clang-r563880c"
-            CLANG_URL="https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r563880c/linux-x86-refs_heads_android16-qpr2-release-clang-r563880c.tar.gz"
           fi
 
           mkdir -p "toolchains/${CLANG_VERSION}"
@@ -145,70 +229,55 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Apply Droidspaces patches
-        if: inputs.droidspaces != 'none' && inputs.rom_source != 'YAAP'
+        if: steps.normalize.outputs.effective_droidspaces != 'none'
         run: |
           cd sm8650
 
           echo ">>> 正在添加 Droidspaces 容器支持..."
-          # 开启 Droidspaces 容器所需内核支持
-          echo "CONFIG_PID_NS=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_IPC_NS=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_USER_NS=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_SYSVIPC=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_DEVTMPFS=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NAMESPACES=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_POSIX_MQUEUE=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NETFILTER_XT_TARGET_LOG=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NETFILTER_XT_MATCH_RECENT=y" >> ./arch/arm64/configs/gki_defconfig
-          # 开启 NTSync
-          echo "CONFIG_NTSYNC=y" >> ./arch/arm64/configs/gki_defconfig
+          ./scripts/config --file arch/arm64/configs/gki_defconfig \
+            --enable PID_NS \
+            --enable IPC_NS \
+            --enable USER_NS \
+            --enable SYSVIPC \
+            --enable DEVTMPFS \
+            --enable NAMESPACES \
+            --enable POSIX_MQUEUE \
+            --enable NETFILTER_XT_MATCH_ADDRTYPE \
+            --enable NETFILTER_XT_TARGET_LOG \
+            --enable NETFILTER_XT_MATCH_RECENT \
+            --enable NTSYNC
 
-          # 应用 Droidspaces 容器必须补丁
           echo ">>> 应用 Droidspaces 补丁..."
-          if [[ "${{ inputs.rom_source }}" == "DerpFest" ]]; then
-            patch -p1 -F 3 < ../patch/fix_sysvipc_kabi_6_7_8.patch
-            patch -p1 -F 3 < ../patch/ntsync_base.patch
-            patch -p1 -F 3 < ../patch/ntsync_compat_android14-6.1.patch
-            echo "Droidspaces patches applied to DerpFest."
-          else
-            patch -p1 -F 3 < ../patch/fix_sysvipc_kabi_6_7_8.patch || true
-            patch -p1 -F 3 < ../patch/ntsync_base.patch || true
-            patch -p1 -F 3 < ../patch/ntsync_compat_android14-6.1.patch || true
-          fi
+          bash ../.github/scripts/apply-patch.sh ../patch/fix_sysvipc_kabi_6_7_8.patch
+          bash ../.github/scripts/apply-patch.sh ../patch/ntsync_base.patch
+          bash ../.github/scripts/apply-patch.sh ../patch/ntsync_compat_android14-6.1.patch
 
       - name: Apply Droidspaces Extended patches
-        if: inputs.droidspaces == 'extended' && inputs.rom_source != 'YAAP'
+        if: steps.normalize.outputs.effective_droidspaces == 'extended'
         run: |
           cd sm8650
 
           echo ">>> 正在启用容器环境扩展支持..."
-          # 开启虚拟 HCI 设备支持
-          echo "CONFIG_BT_HCIVHCI=y" >> arch/arm64/configs/gki_defconfig
-          # 开启 systemd-coredump 支持
-          echo "CONFIG_STATIC_USERMODEHELPER=n" >> arch/arm64/configs/gki_defconfig
-          # 添加 Lindroid EVDI DRM 驱动
-          echo "CONFIG_DRM_LINDROID_EVDI=y" >> arch/arm64/configs/gki_defconfig
+          ./scripts/config --file arch/arm64/configs/gki_defconfig \
+            --enable BT_HCIVHCI \
+            --disable STATIC_USERMODEHELPER \
+            --enable DRM_LINDROID_EVDI
 
-          # 应用 EVDI DRM 补丁
-          if [[ "${{ inputs.rom_source }}" == "DerpFest" ]]; then
-            patch -p1 -F 3 < ../patch/evdi_drm.patch
-            echo "Droidspaces Extended patch applied to DerpFest."
-          else
-            patch -p1 -F 3 < ../patch/evdi_drm.patch || true
-          fi
+          bash ../.github/scripts/apply-patch.sh ../patch/evdi_drm.patch
 
       - name: Apply Docker support
         if: inputs.docker
+        env:
+          EFFECTIVE_DROIDSPACES: ${{ steps.normalize.outputs.effective_droidspaces }}
         run: |
           cd sm8650
 
           echo ">>> 正在启用 Docker 容器支持（能力清单与 DANGER 说明见 patch/docker.config 头）..."
           cat ../patch/docker.config >> arch/arm64/configs/gki_defconfig
           # fix_cgroup.patch 是 LXC/Droidspaces 专用源码补丁，仅在同时启用 Droidspaces 时套用（纯 Docker 不碰源码）。
-          if [[ "${{ inputs.droidspaces }}" != "none" ]]; then
+          if [[ "$EFFECTIVE_DROIDSPACES" != "none" ]]; then
             echo ">>> Droidspaces 已启用，应用 fix_cgroup.patch..."
-            patch -p1 -F 3 < ../patch/fix_cgroup.patch || true
+            bash ../.github/scripts/apply-patch.sh ../patch/fix_cgroup.patch
           fi
 
       - name: Fix extract-cert key_pass compatibility
@@ -254,15 +323,15 @@ jobs:
 
       - name: Compile Kernel
         env:
+          ROM_SOURCE: ${{ inputs.rom_source }}
           KSU_TYPE: ${{ inputs.ksu_type }}
           KSU_BRANCH: ${{ inputs.ksu_branch }}
           SUSFS_DEV: ${{ inputs.susfs_dev }}
+          CCM: ${{ inputs.ccm }}
+          NETFILTER: ${{ inputs.netfilter }}
+          KERNEL_NAME: ${{ inputs.kernel_name }}
+          CLANG_VERSION: ${{ steps.normalize.outputs.clang_version }}
         run: |
-          if [[ "${{ inputs.android_version }}" == "17" ]]; then
-            CLANG_VERSION="clang-r596125"
-          else
-            CLANG_VERSION="clang-r563880c"
-          fi
           CLANG_ROOT="${GITHUB_WORKSPACE}/toolchains/${CLANG_VERSION}/bin"
           export PATH="${CLANG_ROOT}:$PATH"
           export ARCH=arm64
@@ -273,12 +342,13 @@ jobs:
           echo "Using ${CLANG_VERSION}: $(clang --version | head -n 1)"
 
           cd sm8650
+          DEFCONFIG="arch/arm64/configs/gki_defconfig"
 
           bash ../.github/scripts/setup-kernelsu.sh "$KSU_TYPE" "$KSU_BRANCH"
 
-          if [[ "${{ inputs.ksu_type }}" == "KernelSU-Official-susfs" ]]; then
-            bash ../.github/scripts/integrate-susfs.sh source "${{ inputs.ksu_type }}"
-          elif [[ "${{ inputs.ksu_type }}" == *susfs ]]; then
+          if [[ "$KSU_TYPE" == "KernelSU-Official-susfs" ]]; then
+            bash ../.github/scripts/integrate-susfs.sh source "$KSU_TYPE"
+          elif [[ "$KSU_TYPE" == *susfs ]]; then
             # Apply the selected SUSFS android14-6.1 stable/dev patch.
             source ../.github/scripts/susfs-source.sh
             prepare_susfs_source "${SUSFS_DEV:-false}"
@@ -289,73 +359,74 @@ jobs:
             # before changing the live kernel source. Unknown rejects are fatal.
             python3 ../.github/scripts/apply-susfs-kernel.py \
               "$SUSFS_PATCH"
-
           fi
 
-          if [[ "${{ inputs.ksu_type }}" == "KernelSU-Official-susfs" ]]; then
-            echo "CONFIG_KSU=y" >> arch/arm64/configs/gki_defconfig
+          if [[ "$KSU_TYPE" == "KernelSU-Official-susfs" ]]; then
+            ./scripts/config --file "$DEFCONFIG" --enable KSU
           fi
-          if [[ "${{ inputs.ksu_type }}" == *susfs ]]; then
+          if [[ "$KSU_TYPE" == *susfs ]]; then
             bash ../.github/scripts/patch-susfs-optional-helpers.sh
-            echo "CONFIG_KSU_SUSFS=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_SUS_KSTAT=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_KSU_SUSFS_SUS_MAP=y" >> arch/arm64/configs/gki_defconfig
+            ./scripts/config --file "$DEFCONFIG" \
+              --enable KSU_SUSFS \
+              --enable KSU_SUSFS_SUS_PATH \
+              --enable KSU_SUSFS_SUS_MOUNT \
+              --enable KSU_SUSFS_SUS_KSTAT \
+              --enable KSU_SUSFS_SPOOF_UNAME \
+              --enable KSU_SUSFS_ENABLE_LOG \
+              --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              --enable KSU_SUSFS_SUS_MAP
           fi
 
           touch ./.scmversion
-          sed -i "s|CONFIG_MODULE_SIG_PROTECT=y|CONFIG_MODULE_SIG_PROTECT=n|" arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TMPFS_XATTR=y" >> arch/arm64/configs/gki_defconfig
+          ./scripts/config --file "$DEFCONFIG" \
+            --disable MODULE_SIG_PROTECT \
+            --enable TMPFS_XATTR
 
-          if [[ "${{ inputs.rom_source }}" != "YAAP" && "${{ inputs.rom_source }}" != "DerpFest" ]]; then
-            echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> arch/arm64/configs/gki_defconfig
+          if [[ "$ROM_SOURCE" != "YAAP" && "$ROM_SOURCE" != "DerpFest" ]]; then
+            ./scripts/config --file "$DEFCONFIG" --enable CC_OPTIMIZE_FOR_PERFORMANCE
           fi
 
-          if [[ "${{ inputs.ccm }}" == "true" ]]; then
-            echo "CONFIG_TCP_CONG_ADVANCED=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_TCP_CONG_BBR=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_NET_SCH_FQ=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_TCP_CONG_BIC=n" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_TCP_CONG_WESTWOOD=n" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_TCP_CONG_HTCP=n" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_ECN=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_TCP_ECN=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IPV6_ECN=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_NF_TARGET_ECN=y" >> arch/arm64/configs/gki_defconfig
+          if [[ "$CCM" == "true" ]]; then
+            ./scripts/config --file "$DEFCONFIG" \
+              --enable TCP_CONG_ADVANCED \
+              --enable TCP_CONG_BBR \
+              --enable NET_SCH_FQ \
+              --disable TCP_CONG_BIC \
+              --disable TCP_CONG_WESTWOOD \
+              --disable TCP_CONG_HTCP \
+              --enable IP_ECN \
+              --enable TCP_ECN \
+              --enable IPV6_ECN \
+              --enable IP_NF_TARGET_ECN
           fi
 
-          if [[ "${{ inputs.netfilter }}" == "true" ]]; then
-            echo "CONFIG_BPF_STREAM_PARSER=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_NETFILTER_XT_SET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_MAX=65534" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_BITMAP_IP=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_BITMAP_IPMAC=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_BITMAP_PORT=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_IP=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_IPMARK=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_IPPORT=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_IPPORTIP=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_IPPORTNET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_IPMAC=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_MAC=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_NETPORTNET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_NET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_NETNET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_NETPORT=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_HASH_NETIFACE=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP_SET_LIST_SET=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP6_NF_NAT=y" >> arch/arm64/configs/gki_defconfig
-            echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> arch/arm64/configs/gki_defconfig
-          fi
+          if [[ "$NETFILTER" == "true" ]]; then
+            ./scripts/config --file "$DEFCONFIG" \
+              --enable BPF_STREAM_PARSER \
+              --enable NETFILTER_XT_MATCH_ADDRTYPE \
+              --enable NETFILTER_XT_SET \
+              --enable IP_SET \
+              --set-val IP_SET_MAX 65534 \
+              --enable IP_SET_BITMAP_IP \
+              --enable IP_SET_BITMAP_IPMAC \
+              --enable IP_SET_BITMAP_PORT \
+              --enable IP_SET_HASH_IP \
+              --enable IP_SET_HASH_IPMARK \
+              --enable IP_SET_HASH_IPPORT \
+              --enable IP_SET_HASH_IPPORTIP \
+              --enable IP_SET_HASH_IPPORTNET \
+              --enable IP_SET_HASH_IPMAC \
+              --enable IP_SET_HASH_MAC \
+              --enable IP_SET_HASH_NETPORTNET \
+              --enable IP_SET_HASH_NET \
+              --enable IP_SET_HASH_NETNET \
+              --enable IP_SET_HASH_NETPORT \
+              --enable IP_SET_HASH_NETIFACE \
+              --enable IP_SET_LIST_SET \
+              --enable IP6_NF_NAT \
+              --enable IP6_NF_TARGET_MASQUERADE
 
-          if [[ "${{ inputs.netfilter }}" == "true" ]]; then
             if git apply --check ../patch/ipv6fix.patch >/dev/null 2>&1; then
               echo "Applying IPv6_NAT Fix..."
               git apply ../patch/ipv6fix.patch
@@ -366,22 +437,26 @@ jobs:
             fi
           fi
 
-          if [[ -n "${{ inputs.kernel_name }}" ]]; then
-            CUSTOM_NAME="${{ inputs.kernel_name }}"
+          if [[ -n "$KERNEL_NAME" ]]; then
+            if [[ ! "$KERNEL_NAME" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+              echo "Invalid custom kernel_name (allowed: A-Za-z0-9._+-): $KERNEL_NAME" >&2
+              exit 1
+            fi
+            CUSTOM_NAME="$KERNEL_NAME"
             if [[ "${CUSTOM_NAME}" != -* ]]; then
               CUSTOM_NAME="-${CUSTOM_NAME}"
             fi
-            echo "CONFIG_LOCALVERSION=\"${CUSTOM_NAME}\"" >> arch/arm64/configs/gki_defconfig
+            ./scripts/config --file "$DEFCONFIG" --set-str LOCALVERSION "$CUSTOM_NAME"
             echo "Kernel name set to: ${CUSTOM_NAME}"
           fi
 
           make O=out gki_defconfig vendor/pineapple_GKI.config vendor/oplus/pineapple_GKI.config
-          if [[ "${{ inputs.ksu_type }}" == "KernelSU-Official-susfs" ]]; then
-            bash ../.github/scripts/integrate-susfs.sh config out
+          if [[ "$KSU_TYPE" == *susfs ]]; then
+            bash ../.github/scripts/integrate-susfs.sh config out "$KSU_TYPE"
           fi
-          make -j$(nproc) O=out Image
-          if [[ "${{ inputs.ksu_type }}" == "KernelSU-Official-susfs" ]]; then
-            bash ../.github/scripts/integrate-susfs.sh built out
+          make -j"$(nproc)" O=out Image
+          if [[ "$KSU_TYPE" == *susfs ]]; then
+            bash ../.github/scripts/integrate-susfs.sh built out "$KSU_TYPE"
           fi
 
       - name: Upload SUSFS verification evidence
@@ -396,36 +471,48 @@ jobs:
             sm8650/out/System.map
 
       - name: Make AnyKernel3
+        env:
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          ROM_SOURCE: ${{ inputs.rom_source }}
+          KSU_TYPE: ${{ inputs.ksu_type }}
+          EFFECTIVE_DROIDSPACES: ${{ steps.normalize.outputs.effective_droidspaces }}
+          DOCKER: ${{ inputs.docker }}
+          ZIP_LABEL: ${{ inputs.zip_label }}
+          ZIP_SUFFIX: ${{ inputs.zip_suffix }}
         run: |
-          if [[ "${{ inputs.ksu_type }}" == "KernelSU-Official" ]]; then
-            ZIP_PREFIX="KernelSU-Official"
-          elif [[ "${{ inputs.ksu_type }}" == "KernelSU-Official-susfs" ]]; then
-            ZIP_PREFIX="KernelSU-Official-SUSFS"
-          elif [[ "${{ inputs.ksu_type }}" == "KernelSU-Next-susfs" ]]; then
-            ZIP_PREFIX="KernelSU-Next-SUSFS"
-          elif [[ "${{ inputs.ksu_type }}" == "KernelSU-Next" ]]; then
-            ZIP_PREFIX="KernelSU-Next"
-          elif [[ "${{ inputs.ksu_type }}" == "BakaSU" ]]; then
-            ZIP_PREFIX="BakaSU"
-          elif [[ "${{ inputs.ksu_type }}" == "BakaSU-susfs" ]]; then
-            ZIP_PREFIX="BakaSU-SUSFS"
-          elif [[ "${{ inputs.ksu_type }}" == "None" ]]; then
-            ZIP_PREFIX="Non-KSU"
-          fi
+          case "$KSU_TYPE" in
+            KernelSU-Official)       ZIP_PREFIX="KernelSU-Official" ;;
+            KernelSU-Official-susfs) ZIP_PREFIX="KernelSU-Official-SUSFS" ;;
+            KernelSU-Next-susfs)     ZIP_PREFIX="KernelSU-Next-SUSFS" ;;
+            KernelSU-Next)           ZIP_PREFIX="KernelSU-Next" ;;
+            BakaSU)                  ZIP_PREFIX="BakaSU" ;;
+            BakaSU-susfs)            ZIP_PREFIX="BakaSU-SUSFS" ;;
+            None)                    ZIP_PREFIX="Non-KSU" ;;
+            *)
+              echo "Unsupported KernelSU type: $KSU_TYPE" >&2
+              exit 1
+              ;;
+          esac
 
           # 添加 Droidspaces 标记
-          if [[ "${{ inputs.droidspaces }}" == "standard" ]]; then
+          if [[ "$EFFECTIVE_DROIDSPACES" == "standard" ]]; then
             ZIP_PREFIX="${ZIP_PREFIX}-dss"
-          elif [[ "${{ inputs.droidspaces }}" == "extended" ]]; then
+          elif [[ "$EFFECTIVE_DROIDSPACES" == "extended" ]]; then
             ZIP_PREFIX="${ZIP_PREFIX}-dss-ext"
           fi
 
           # 添加 Docker 标记
-          if [[ "${{ inputs.docker }}" == "true" ]]; then
+          if [[ "$DOCKER" == "true" ]]; then
             ZIP_PREFIX="${ZIP_PREFIX}-docker"
           fi
 
-          ZIP_NAME="${{ inputs.rom_source }}-A${{ inputs.android_version }}-${ZIP_PREFIX}-$(date -u +"%m%d")"
+          BASE_LABEL="${ZIP_LABEL:-${ROM_SOURCE}-A${ANDROID_VERSION}}"
+          if [[ -n "$ZIP_SUFFIX" ]]; then
+            ZIP_NAME="${BASE_LABEL}-${ZIP_PREFIX}-${ZIP_SUFFIX}-$(date -u +"%m%d")"
+          else
+            ZIP_NAME="${BASE_LABEL}-${ZIP_PREFIX}-$(date -u +"%m%d")"
+          fi
+
           git clone --depth=1 https://github.com/AkiHaza/AnyKernel3.git
           cp sm8650/out/arch/arm64/boot/Image AnyKernel3/Image
           cd AnyKernel3
@@ -434,7 +521,7 @@ jobs:
       - name: Upload ZIP artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Kernel_ZIP_A${{ inputs.android_version }}_${{ inputs.rom_source }}
+          name: ${{ steps.normalize.outputs.artifact_name }}
           path: "*.zip"
 
   release:
@@ -449,54 +536,55 @@ jobs:
       - name: Download ZIP artifact
         uses: actions/download-artifact@v7
         with:
-          name: Kernel_ZIP_A${{ inputs.android_version }}_${{ inputs.rom_source }}
+          name: ${{ needs.build.outputs.artifact_name }}
           path: ./release_zips
 
       - name: Set release env
+        env:
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          ROM_SOURCE: ${{ inputs.rom_source }}
+          KSU_TYPE: ${{ inputs.ksu_type }}
+          KSU_BRANCH: ${{ inputs.ksu_branch }}
+          SUSFS_DEV: ${{ inputs.susfs_dev }}
+          DOCKER: ${{ inputs.docker }}
+          KSU_TYPENAME: ${{ needs.build.outputs.ksu_typename }}
+          CLANG_VERSION: ${{ needs.build.outputs.clang_version }}
+          CLANG_URL: ${{ needs.build.outputs.clang_url }}
+          EFFECTIVE_DROIDSPACES: ${{ needs.build.outputs.effective_droidspaces }}
         run: |
           TIME="$(date -u +'%y%m%d%H%M%S')"
           TIME_FORM="$(date -u +'%Y-%m-%d %H:%M:%S') UTC"
-          echo "TIME=$TIME" >> $GITHUB_ENV
-          echo "TIME_FORM=$TIME_FORM" >> $GITHUB_ENV
 
-          if [[ "${{ inputs.android_version }}" == "17" ]]; then
-            CLANG_VERSION="clang-r596125"
-            CLANG_URL="https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz"
+          KSU_BRANCH_DISPLAY="${KSU_BRANCH:-default}"
+          if [[ "$KSU_TYPE" == *susfs ]]; then
+            if [[ "$SUSFS_DEV" == "true" ]]; then
+              SUSFS_DISPLAY="dev (gki-android14-6.1-dev)"
+            else
+              SUSFS_DISPLAY="stable (gki-android14-6.1)"
+            fi
           else
-            CLANG_VERSION="clang-r563880c"
-            CLANG_URL="https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r563880c/linux-x86-refs_heads_android16-qpr2-release-clang-r563880c.tar.gz"
-          fi
-          echo "CLANG_VERSION=$CLANG_VERSION" >> $GITHUB_ENV
-          echo "CLANG_URL=$CLANG_URL" >> $GITHUB_ENV
-
-          if [[ "${{ inputs.ksu_type }}" == "KernelSU-Official" ]]; then
-            KSU_TYPENAME="KernelSU (Official)"
-          elif [[ "${{ inputs.ksu_type }}" == "KernelSU-Official-susfs" ]]; then
-            KSU_TYPENAME="KernelSU Official + SUSFS"
-          elif [[ "${{ inputs.ksu_type }}" == "KernelSU-Next-susfs" ]]; then
-            KSU_TYPENAME="KernelSU-Next + SUSFS"
-          elif [[ "${{ inputs.ksu_type }}" == "KernelSU-Next" ]]; then
-            KSU_TYPENAME="KernelSU-Next"
-          elif [[ "${{ inputs.ksu_type }}" == "BakaSU" ]]; then
-            KSU_TYPENAME="BakaSU"
-          elif [[ "${{ inputs.ksu_type }}" == "BakaSU-susfs" ]]; then
-            KSU_TYPENAME="BakaSU + SUSFS"
-          elif [[ "${{ inputs.ksu_type }}" == "None" ]]; then
-            KSU_TYPENAME="Non-KSU"
+            SUSFS_DISPLAY="N/A"
           fi
 
-          # 添加 Droidspaces 信息
-          if [[ "${{ inputs.droidspaces }}" == "standard" ]]; then
-            KSU_TYPENAME="${KSU_TYPENAME} + Droidspaces"
-          elif [[ "${{ inputs.droidspaces }}" == "extended" ]]; then
-            KSU_TYPENAME="${KSU_TYPENAME} + Droidspaces Extended"
+          if [[ "$DOCKER" == "true" ]]; then
+            DOCKER_DISPLAY="enabled (⚠️ DANGER: may bootloop some devices)"
+          else
+            DOCKER_DISPLAY="disabled"
           fi
 
-          echo "KSU_TYPENAME=${KSU_TYPENAME}" >> $GITHUB_ENV
-
-          SOURCE="${{ inputs.rom_source }}"
-          echo "REL_TAG=${SOURCE}-A${{ inputs.android_version }}-${{ inputs.ksu_type }}-${TIME}" >> $GITHUB_ENV
-          echo "REL_TITLE=${SOURCE} | Android ${{ inputs.android_version }} | ${KSU_TYPENAME}" >> $GITHUB_ENV
+          {
+            echo "TIME=$TIME"
+            echo "TIME_FORM=$TIME_FORM"
+            echo "CLANG_VERSION=$CLANG_VERSION"
+            echo "CLANG_URL=$CLANG_URL"
+            echo "KSU_TYPENAME=$KSU_TYPENAME"
+            echo "EFFECTIVE_DROIDSPACES=$EFFECTIVE_DROIDSPACES"
+            echo "KSU_BRANCH_DISPLAY=$KSU_BRANCH_DISPLAY"
+            echo "SUSFS_DISPLAY=$SUSFS_DISPLAY"
+            echo "DOCKER_DISPLAY=$DOCKER_DISPLAY"
+            echo "REL_TAG=${ROM_SOURCE}-A${ANDROID_VERSION}-${KSU_TYPE}-${TIME}"
+            echo "REL_TITLE=${ROM_SOURCE} | Android ${ANDROID_VERSION} | ${KSU_TYPENAME}"
+          } >> "$GITHUB_ENV"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -511,7 +599,10 @@ jobs:
             | Android | ${{ inputs.android_version }} |
             | Clang | [${{ env.CLANG_VERSION }}](${{ env.CLANG_URL }}) |
             | KernelSU | ${{ env.KSU_TYPENAME }} |
-            | Droidspaces | ${{ inputs.droidspaces }} |
+            | KernelSU Branch | ${{ env.KSU_BRANCH_DISPLAY }} |
+            | SUSFS | ${{ env.SUSFS_DISPLAY }} |
+            | Droidspaces | ${{ env.EFFECTIVE_DROIDSPACES }} |
+            | Docker | ${{ env.DOCKER_DISPLAY }} |
             | Built at | ${{ env.TIME_FORM }} |
 
             **Manager downloads:**
