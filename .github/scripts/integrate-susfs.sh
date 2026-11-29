@@ -41,9 +41,10 @@ apply_ksu_patch() {
 }
 
 verify_build() {
-  local mode out option artifact symbol
+  local mode out ksu_type option artifact symbol
   mode=${1:?Missing verification mode}
   out=${2:?Missing kernel output directory}
+  ksu_type=${3:-KernelSU-Official-susfs}
 
   case "$mode" in
     config|built) ;;
@@ -68,8 +69,11 @@ verify_build() {
       fi
     done
     # Static-key data must survive linking even when LTO inlines hook functions.
-    for symbol in susfs_is_sdcard_android_data_not_decrypted ksu_is_input_hook_enabled \
-      ksu_su_compat_enabled; do
+    local symbols=(susfs_is_sdcard_android_data_not_decrypted)
+    if [[ $ksu_type == KernelSU-Official-susfs ]]; then
+      symbols+=(ksu_is_input_hook_enabled ksu_su_compat_enabled)
+    fi
+    for symbol in "${symbols[@]}"; do
       if ! awk -v symbol="$symbol" '$NF == symbol || $NF ~ ("^" symbol "[.]llvm[.][0-9]+$") { found = 1 } END { exit !found }' "$out/System.map"; then
         echo "SUSFS verification failed: $symbol missing from $out/System.map" >&2
         exit 1
@@ -77,7 +81,7 @@ verify_build() {
     done
   fi
 
-  echo "SUSFS $mode verification passed."
+  echo "SUSFS $mode verification passed ($ksu_type)."
 }
 
 integrate_source() {
