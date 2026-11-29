@@ -158,10 +158,44 @@ jobs:
 
       - name: Setup SWAP
         run: |
-          sudo fallocate -l 16G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          df -h
+          swapon --show || true
+
+          if [[ -d /mnt ]]; then
+            SWAP_DIR="/mnt"
+          else
+            SWAP_DIR="/"
+          fi
+          SWAP_FILE="${SWAP_DIR%/}/swapfile"
+
+          if swapon --show=NAME --noheadings | grep -Fxq "$SWAP_FILE"; then
+            sudo swapoff "$SWAP_FILE"
+          fi
+          sudo rm -f "$SWAP_FILE"
+
+          AVAIL_GB=$(df -BG --output=avail "$SWAP_DIR" | tail -n 1 | tr -dc '0-9')
+          TARGET_GB=16
+          RESERVE_GB=8
+          if (( AVAIL_GB > RESERVE_GB )); then
+            MAX_GB=$(( AVAIL_GB - RESERVE_GB ))
+            if (( MAX_GB < TARGET_GB )); then
+              TARGET_GB=$MAX_GB
+            fi
+          else
+            TARGET_GB=0
+          fi
+
+          if (( TARGET_GB > 0 )); then
+            echo "Allocating ${TARGET_GB}G swap at ${SWAP_FILE} (${AVAIL_GB}G available in ${SWAP_DIR})"
+            sudo fallocate -l "${TARGET_GB}G" "$SWAP_FILE"
+            sudo chmod 600 "$SWAP_FILE"
+            sudo mkswap "$SWAP_FILE"
+            sudo swapon "$SWAP_FILE"
+          else
+            echo "Skipping swap allocation: only ${AVAIL_GB}G available in ${SWAP_DIR}"
+          fi
+
+          df -h
           free -h
 
       - name: Install build dependencies
@@ -552,6 +586,16 @@ jobs:
           CLANG_URL: ${{ needs.build.outputs.clang_url }}
           EFFECTIVE_DROIDSPACES: ${{ needs.build.outputs.effective_droidspaces }}
         run: |
+          write_env() {
+            local key=$1 val=$2 delim
+            delim="EOF_$(openssl rand -hex 8)"
+            {
+              printf '%s<<%s\n' "$key" "$delim"
+              printf '%s\n' "$val"
+              printf '%s\n' "$delim"
+            } >> "$GITHUB_ENV"
+          }
+
           TIME="$(date -u +'%y%m%d%H%M%S')"
           TIME_FORM="$(date -u +'%Y-%m-%d %H:%M:%S') UTC"
 
@@ -572,19 +616,17 @@ jobs:
             DOCKER_DISPLAY="disabled"
           fi
 
-          {
-            echo "TIME=$TIME"
-            echo "TIME_FORM=$TIME_FORM"
-            echo "CLANG_VERSION=$CLANG_VERSION"
-            echo "CLANG_URL=$CLANG_URL"
-            echo "KSU_TYPENAME=$KSU_TYPENAME"
-            echo "EFFECTIVE_DROIDSPACES=$EFFECTIVE_DROIDSPACES"
-            echo "KSU_BRANCH_DISPLAY=$KSU_BRANCH_DISPLAY"
-            echo "SUSFS_DISPLAY=$SUSFS_DISPLAY"
-            echo "DOCKER_DISPLAY=$DOCKER_DISPLAY"
-            echo "REL_TAG=${ROM_SOURCE}-A${ANDROID_VERSION}-${KSU_TYPE}-${TIME}"
-            echo "REL_TITLE=${ROM_SOURCE} | Android ${ANDROID_VERSION} | ${KSU_TYPENAME}"
-          } >> "$GITHUB_ENV"
+          write_env TIME "$TIME"
+          write_env TIME_FORM "$TIME_FORM"
+          write_env CLANG_VERSION "$CLANG_VERSION"
+          write_env CLANG_URL "$CLANG_URL"
+          write_env KSU_TYPENAME "$KSU_TYPENAME"
+          write_env EFFECTIVE_DROIDSPACES "$EFFECTIVE_DROIDSPACES"
+          write_env KSU_BRANCH_DISPLAY "$KSU_BRANCH_DISPLAY"
+          write_env SUSFS_DISPLAY "$SUSFS_DISPLAY"
+          write_env DOCKER_DISPLAY "$DOCKER_DISPLAY"
+          write_env REL_TAG "${ROM_SOURCE}-A${ANDROID_VERSION}-${KSU_TYPE}-${TIME}"
+          write_env REL_TITLE "${ROM_SOURCE} | Android ${ANDROID_VERSION} | ${KSU_TYPENAME}"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3

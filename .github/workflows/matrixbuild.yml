@@ -61,15 +61,13 @@ jobs:
             android_version: 17
         ksu:
           - type: KernelSU-Next-susfs
-            branch: ${{ inputs.kernelsu_next_branch }}
           - type: BakaSU-susfs
-            branch: ${{ inputs.bakasu_branch }}
     uses: ./.github/workflows/_build-kernel.yml
     with:
       android_version: ${{ matrix.target.android_version }}
       rom_source: ${{ matrix.target.rom_source }}
       ksu_type: ${{ matrix.ksu.type }}
-      ksu_branch: ${{ matrix.ksu.branch }}
+      ksu_branch: ${{ format('{0}{1}', matrix.ksu.type == 'BakaSU-susfs' && inputs.bakasu_branch || '', matrix.ksu.type == 'KernelSU-Next-susfs' && inputs.kernelsu_next_branch || '') }}
       susfs_dev: ${{ inputs.susfs_dev }}
       netfilter: true
       ccm: true
@@ -117,8 +115,22 @@ jobs:
           DROIDSPACES: ${{ inputs.droidspaces }}
           DOCKER: ${{ inputs.docker }}
         run: |
+          write_env() {
+            local key=$1 val=$2 delim
+            delim="EOF_$(openssl rand -hex 8)"
+            {
+              printf '%s<<%s\n' "$key" "$delim"
+              printf '%s\n' "$val"
+              printf '%s\n' "$delim"
+            } >> "$GITHUB_ENV"
+          }
+
           TIME_FORM="$(date -u +'%Y-%m-%d %H:%M:%S') UTC"
           if [[ -n "$RELEASE_VERSION" ]]; then
+            if [[ ! "$RELEASE_VERSION" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+              echo "Invalid release_version (allowed: A-Za-z0-9._+-): $RELEASE_VERSION" >&2
+              exit 1
+            fi
             REL_TAG="FloranKernel-${RELEASE_VERSION}"
           else
             REL_TAG="FloranKernel-$(date -u +'%y%m%d')"
@@ -130,22 +142,26 @@ jobs:
             SUSFS_DISPLAY="stable (gki-android14-6.1)"
           fi
 
+          if [[ "$DROIDSPACES" != "none" ]]; then
+            DROIDSPACES_DISPLAY="${DROIDSPACES} (YAAP-17 skipped)"
+          else
+            DROIDSPACES_DISPLAY="none"
+          fi
+
           if [[ "$DOCKER" == "true" ]]; then
             DOCKER_DISPLAY="enabled (⚠️ DANGER: may bootloop some devices)"
           else
             DOCKER_DISPLAY="disabled"
           fi
 
-          {
-            echo "TIME_FORM=$TIME_FORM"
-            echo "REL_TAG=$REL_TAG"
-            echo "REL_TITLE=Floran Kernel Build Release"
-            echo "BAKASU_BRANCH_DISPLAY=${BAKASU_BRANCH:-default (main)}"
-            echo "KSUN_BRANCH_DISPLAY=${KERNELSU_NEXT_BRANCH:-default (dev-susfs)}"
-            echo "SUSFS_DISPLAY=$SUSFS_DISPLAY"
-            echo "DROIDSPACES_DISPLAY=$DROIDSPACES (YAAP-17 skipped)"
-            echo "DOCKER_DISPLAY=$DOCKER_DISPLAY"
-          } >> "$GITHUB_ENV"
+          write_env TIME_FORM "$TIME_FORM"
+          write_env REL_TAG "$REL_TAG"
+          write_env REL_TITLE "Floran Kernel Build Release"
+          write_env BAKASU_BRANCH_DISPLAY "${BAKASU_BRANCH:-default (main)}"
+          write_env KSUN_BRANCH_DISPLAY "${KERNELSU_NEXT_BRANCH:-default (dev-susfs)}"
+          write_env SUSFS_DISPLAY "$SUSFS_DISPLAY"
+          write_env DROIDSPACES_DISPLAY "$DROIDSPACES_DISPLAY"
+          write_env DOCKER_DISPLAY "$DOCKER_DISPLAY"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
